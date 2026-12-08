@@ -19,7 +19,12 @@ REPOSITORY_CONFIGS: List[RepositoryConfig] = [
         name="cp2k",
         targets_config="/tools/docker/cp2k-ci.conf",
         required_checks=["precommit", "misc", "pdbg", "conventions"],
-    )
+    ),
+    RepositoryConfig(
+        name="cp2k-website",
+        targets_config="/cp2k-ci.conf",
+        required_checks=["build"],
+    ),
 ]
 
 
