@@ -104,7 +104,7 @@ class JobsUtil:
         # Sign the URL.
         blob = self.output_bucket.blob(path)
         upload_url = blob.generate_signed_url(
-            expiration=datetime.now(timezone.utc) + timedelta(hours=12),
+            expiration=datetime.now(timezone.utc) + timedelta(hours=24),
             method="PUT",
             content_type=content_type,
             credentials=signing_credentials,
