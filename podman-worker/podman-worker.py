@@ -51,6 +51,41 @@ JobSpec = TypedDict(
 
 
 # ======================================================================================
+class DiskReserve(TypedDict):
+    pause_gib: int
+    resume_gib: int
+
+
+# ======================================================================================
+def read_disk_reserves(config: Dict[str, Any]) -> Dict[str, DiskReserve]:
+    reserves = config.get("disk_reserves", {})
+    if not isinstance(reserves, dict):
+        raise ValueError("disk_reserves must be a table")
+    for path, reserve in reserves.items():
+        if not Path(path).is_absolute() or not isinstance(reserve, dict):
+            raise ValueError(
+                f"Expected a disk reserve table for an absolute path: {path}"
+            )
+        low, high = reserve.get("pause_gib"), reserve.get("resume_gib")
+        if type(low) is not int or type(high) is not int or not 0 < low < high:
+            raise ValueError(f"Expected 0 < pause_gib < resume_gib for {path}")
+    return reserves
+
+
+# ======================================================================================
+def disk_shortage(reserves: Dict[str, DiskReserve], paused: bool) -> Optional[str]:
+    for path, reserve in reserves.items():
+        limit = reserve["resume_gib"] if paused else reserve["pause_gib"]
+        try:
+            free = shutil.disk_usage(path).free
+        except OSError as e:
+            return f"Cannot check {path}: {e}"
+        if free < limit * 2**30:
+            return f"{path} has {free / 2**30:.1f} GiB free, below {limit} GiB"
+    return None
+
+
+# ======================================================================================
 def main() -> None:
     # Parse command line arguments.
     parser = argparse.ArgumentParser(description="CP2K-CI Worker")
@@ -60,33 +95,60 @@ def main() -> None:
     # Parse config file.
     with open(args.config, "rb") as f:
         config = tomllib.load(f)
+    reserves = read_disk_reserves(config)
     workers: List[Worker] = []
     for name, worker_config in config["workers"].items():
         workers.append(Worker(name=name, config=worker_config, secret=config["secret"]))
 
     spack_cache_start()
+    run_workers(workers, reserves)
+
+
+# ======================================================================================
+def run_workers(workers: List["Worker"], reserves: Dict[str, DiskReserve]) -> None:
     prev_num_idle_workers = -1
     last_garbage_collection = "n/a"
+    paused = False
+    retry_gc_at = 0.0
 
     # Main loop.
     while True:
         idle_workers = [w for w in workers if w.is_idle()]
-        if len(idle_workers) != prev_num_idle_workers:
+        all_idle = len(idle_workers) == len(workers)
+        changed = len(idle_workers) != prev_num_idle_workers
+        if changed:
             print(f"{len(workers) - len(idle_workers)} / {len(workers)} workers busy")
             prev_num_idle_workers = len(idle_workers)
 
-            # Free disk space when all workers are idle.
-            if len(idle_workers) == len(workers):
-                collect_garbage(workers)
-                last_garbage_collection = now()
+        # While paused there are no new jobs to trigger cleanup as cached data ages.
+        if all_idle and (changed or (paused and perf_counter() >= retry_gc_at)):
+            collect_garbage(workers)
+            last_garbage_collection = now()
+            retry_gc_at = perf_counter() + 3600
 
-        if idle_workers:  # ask for new job
+        if idle_workers and (not paused or all_idle):
             for nodepools in {w.nodepools for w in idle_workers}:
+                reason = disk_shortage(reserves, paused)
+                if reason:
+                    if not paused:
+                        print(f"Pausing new jobs: {reason}", flush=True)
+                    paused = True
+                    break
+                if paused:
+                    print("Disk space available, resuming jobs.", flush=True)
+                    paused = False
                 idle_worker = next(w for w in idle_workers if w.nodepools == nodepools)
-                # New jobs get assigned to the worker that makes the POST request.
-                r = idle_worker.api_request(
-                    "POST", "/api/jobs", json={"idle_nodepools": nodepools}
-                )
+                # The POST claims a job. Retry via this loop to recheck disk space.
+                try:
+                    r = idle_worker.api_request(
+                        "POST",
+                        "/api/jobs",
+                        json={"idle_nodepools": nodepools},
+                        retry=not reserves,
+                    )
+                except requests.RequestException as e:
+                    print(f"Job request failed: {e}")
+                    break
                 if r.status_code == 200:
                     print(f"Last garbage collection: {last_garbage_collection}")
                     payload = r.json()
@@ -346,6 +408,8 @@ class Worker:
         method: Literal["GET", "POST", "PATCH"],
         path: str,
         json: Optional[Dict[str, Any]] = None,
+        *,
+        retry: bool = True,
     ) -> requests.Response:
         url = "https://ci.cp2k.org" + path
         headers = {"Authorization": f"Bearer {self.secret}", "X-Worker-Name": self.name}
@@ -355,11 +419,13 @@ class Worker:
                     method=method, url=url, headers=headers, json=json, timeout=10
                 )
                 if r.status_code >= 500:
-                    raise Exception(f"Got status {r.status_code} for {method} {path}")
+                    r.raise_for_status()
                 if r.status_code >= 400:
                     print(f"Got status {r.status_code} for {method} {path}")
                 return r
             except Exception as e:
+                if not retry:
+                    raise
                 print(f"{e} - sleeping 10 seconds before trying again...")
                 sleep(10)
 

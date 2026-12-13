@@ -91,6 +91,24 @@ The CP2K-CI system consists of three components. Each resides in its own sub dir
 - Polls Github pull requests every 2.5 minutes as safeguard against lost events.
 - All state information is stored in the job's [metadata](https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/) and the check run's [external_id](https://developer.github.com/v3/checks/runs/#parameters).
 
+### Podman disk reserves
+
+To pause new jobs when disk space is low, add an optional top-level table
+to the Podman worker configuration. Use paths on the filesystems holding
+the workspaces and Podman storage. For example:
+
+```toml
+[disk_reserves]
+"/data" = { pause_gib = 80, resume_gib = 100 }
+"/home" = { pause_gib = 40, resume_gib = 50 }
+```
+
+Choose the lower limit to leave enough space for running jobs to finish.
+If any path is unavailable or below its lower limit, the worker stops
+claiming jobs. Once all jobs finish, it runs the existing garbage collection
+and resumes only when every path reaches its upper limit. While paused and
+idle, it retries cleanup hourly. Omitting the table disables the checks.
+
 ### Toolbox
 - Collection of utility scripts.
 - Used for building and running [targets](./toolbox/run_target.sh).
