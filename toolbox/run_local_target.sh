@@ -156,14 +156,23 @@ echo ""
 docker image push --quiet "${target_image}:${branch}"
 echo "done." >> "${REPORT}"
 
-echo -e "\\n#################### Running Image ${TARGET} ####################" | tee -a "${REPORT}"
-if ! docker run --init --cap-add=SYS_PTRACE --shm-size=1g \
-       --memory "${MEMORY_LIMIT_MB}m" \
-       --env "GIT_BRANCH=${GIT_BRANCH}" \
-       --env "GIT_REF=${GIT_REF}" \
-       --name "my_container" \
-       "${target_image}:${branch}"  |& tee -a "${REPORT}" ; then
-    echo -e "\\nSummary: Docker run had non-zero exit status.\\nStatus: FAILED" | tee -a "${REPORT}"
+# Create container, so that we can copy files out (like the podman worker).
+if ! docker create --name "my_container" "${target_image}:${branch}" > /dev/null ; then
+    echo -e "\\nSummary: Docker create had non-zero exit status.\\nStatus: FAILED" | tee -a "${REPORT}"
+    upload_final_report
+    exit 0  # Prevent crash looping.
+fi
+
+# Replay report from container when build appears to have been fully cached.
+# Unlike podman, docker cp resolves relative paths against / and not the WORKDIR.
+if ! grep --quiet "^Status:" "${REPORT}" ; then
+    workdir=$(docker image inspect --format '{{.Config.WorkingDir}}' "${target_image}:${branch}")
+    container_report="/tmp/container_report.log"
+    if docker cp "my_container:${workdir:-/}/report.log" "${container_report}" && \
+       grep --quiet "^Status:" "${container_report}" ; then
+        echo -e "\\nReplaying report from container:\\n" | tee -a "${REPORT}"
+        sed '/^Summary:/ s/$/ (cached)/' "${container_report}" | tee -a "${REPORT}"
+    fi
 fi
 
 
