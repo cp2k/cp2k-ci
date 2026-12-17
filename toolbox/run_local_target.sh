@@ -165,11 +165,14 @@ fi
 
 # Replay report from container when build appears to have been fully cached.
 # Unlike podman, docker cp resolves relative paths against / and not the WORKDIR.
-if ! grep --quiet "^Status:" "${REPORT}" ; then
+# Only a status word counts, because docker pull writes lines like
+# "Status: Downloaded newer image for ubuntu:26.04" into the report.
+status_regex="^Status: [A-Z_]+$"
+if ! grep --quiet -E "${status_regex}" "${REPORT}" ; then
     workdir=$(docker image inspect --format '{{.Config.WorkingDir}}' "${target_image}:${branch}")
     container_report="/tmp/container_report.log"
     if docker cp "my_container:${workdir:-/}/report.log" "${container_report}" && \
-       grep --quiet "^Status:" "${container_report}" ; then
+       grep --quiet -E "${status_regex}" "${container_report}" ; then
         echo -e "\\nReplaying report from container:\\n" | tee -a "${REPORT}"
         sed '/^Summary:/ s/$/ (cached)/' "${container_report}" | tee -a "${REPORT}"
     fi
