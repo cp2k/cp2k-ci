@@ -1,5 +1,6 @@
 # author: Ole Schuett
 
+import re
 from dataclasses import dataclass
 from typing import List
 
@@ -10,6 +11,12 @@ class RepositoryConfig:
     name: str
     targets_config: str
     required_checks: List[str]
+
+    def supports_branch(self, branch: str) -> bool:
+        return branch == "master" or (
+            self.name == "cp2k"
+            and re.fullmatch(r"support/[0-9]{4}\.[0-9]+", branch) is not None
+        )
 
 
 # ======================================================================================

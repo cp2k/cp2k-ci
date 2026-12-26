@@ -80,6 +80,7 @@ class Commit(TypedDict, total=False):
 # ======================================================================================
 class Branch(TypedDict, total=False):
     ref: str
+    sha: CommitSha
 
 
 # ======================================================================================
@@ -144,6 +145,8 @@ class Issue(TypedDict, total=False):
 # ======================================================================================
 # TODO split into seperate events.
 class GithubEvent(TypedDict, total=False):
+    action: str
+    changes: Dict[str, Any]
     name: str
     sender: User
     repository: Repository
