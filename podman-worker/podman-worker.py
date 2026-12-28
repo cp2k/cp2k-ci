@@ -253,7 +253,13 @@ class Worker:
                     p.wait()
                 return "CANCELED"
             else:
-                job.upload_report(self.report_path)
+                try:
+                    job.upload_report(self.report_path)
+                except (requests.Timeout, requests.ConnectionError) as exc:
+                    # Keep monitoring the build. The next upload includes the full log.
+                    print(
+                        f"{job.name}: Skipping progress upload ({type(exc).__name__})."
+                    )
                 try:
                     p.wait(timeout=30)
                 except subprocess.TimeoutExpired:
