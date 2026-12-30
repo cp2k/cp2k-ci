@@ -219,7 +219,10 @@ def process_github_event(event: str, body: GithubEvent) -> None:
     action = body.get("action", "")
     print(f"Got github event: {event} action: {action}")
 
-    if event == "pull_request" and action in ("opened", "reopened", "synchronize"):
+    if event == "pull_request" and (
+        action in ("opened", "reopened", "synchronize")
+        or (action == "edited" and "base" in body.get("changes", {}))
+    ):
         gh = GithubUtil(body["repository"]["name"])
         pr_number = body["pull_request"]["number"]
         sender = body["sender"]["login"]
@@ -341,7 +344,8 @@ def await_mergeability(
         elif pr.get("mergeable") == True:
             # Check freshness of merge branch.
             merge_commit = gh.get_head_commit(f"pull/{pr['number']}/merge")
-            if any(p["sha"] == pr["head"]["sha"] for p in merge_commit["parents"]):
+            parents = {p["sha"] for p in merge_commit["parents"]}
+            if {pr["base"]["sha"], pr["head"]["sha"]} <= parents:
                 return merge_commit["sha"]  # mergeable
 
         # pr["mergeable"] is None or merge_commit is outdated.
@@ -374,8 +378,8 @@ def process_pull_request(
     pr: PullRequest = gh.get_pull_request(pr_number)
 
     # check branch
-    if pr["base"]["ref"] != "master":
-        print("Ignoring PR for non-master branch: " + pr["base"]["ref"])
+    if not gh.repo_conf.supports_branch(pr["base"]["ref"]):
+        print("Ignoring PR for unsupported branch: " + pr["base"]["ref"])
         return
 
     commits = list(gh.iterate_commits(pr["commits_url"]))
@@ -383,7 +387,11 @@ def process_pull_request(
     # Find previous check run conclusions, before we call cancel on them.
     prev_check_runs: List[CheckRun] = []
     for commit in reversed(commits):
-        prev_check_runs = list(gh.iterate_check_runs(commit["url"] + "/check-runs"))
+        prev_check_runs = [
+            run
+            for run in gh.iterate_check_runs(commit["url"] + "/check-runs")
+            if (run.get("external_id") or "").startswith(f"{pr_number};")
+        ]
         if prev_check_runs:
             break
     prev_conclusions: Dict[TargetName, str] = {}
@@ -653,8 +661,8 @@ def poll_pull_requests(job_list: List[Job]) -> None:
     for repo_config in REPOSITORY_CONFIGS:
         gh = GithubUtil(repo_config.name)
         for pr in gh.iterate_pull_requests():
-            if pr["base"]["ref"] != "master":
-                continue  # ignore non-master PR
+            if not repo_config.supports_branch(pr["base"]["ref"]):
+                continue
             head_sha = pr["head"]["sha"]
 
             check_runs = list(gh.iterate_check_runs(f"/commits/{head_sha}/check-runs"))
